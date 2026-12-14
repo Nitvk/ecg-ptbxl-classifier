@@ -10,6 +10,10 @@ features are derived from the beat timing, and three models are compared on the 
 patient-stratified split — two on the hand-built features, one 1D convolutional network on the raw
 twelve channels.
 
+**[Open the interactive demo](https://claude.ai/artifact/SfCjwTq9vyK765KSnhrJbn)** — eleven real recordings from the held-out test fold:
+switch between the raw and filtered waveform, show the detected beats, and read the network's
+verdict beside the cardiologist's, including two cases it gets wrong.
+
 ## Result
 
 | model | input | ROC-AUC | PR-AUC | F1 | sensitivity | specificity |
