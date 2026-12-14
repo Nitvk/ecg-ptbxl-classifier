@@ -1,0 +1,4 @@
+model,roc_auc,pr_auc,f1,sensitivity,specificity,precision,accuracy,brier
+logistic_regression_features,0.6887,0.7632,0.6273,0.5417,0.7467,0.745,0.6284,0.2245
+random_forest_features,0.7102,0.775,0.6156,0.5064,0.8103,0.7848,0.6348,0.2154
+cnn_waveform,0.9203,0.9496,0.8507,0.8002,0.8893,0.908,0.8378,0.1286
