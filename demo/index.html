@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reading the 12-lead ECG</title>
+<meta name="claude:search" content="An interactive walkthrough of a 12-lead ECG classifier built on the PTB-XL clinical dataset. Open eleven real anonymised recordings, switch between the raw and filtered waveform to see baseline wander removed, show the detected R peaks, read the measured heart rate and variability, and compare a neural network's verdict with the cardiologist's own diagnosis. Includes two cases the model gets wrong. Resembles a hospital ECG printout with the standard four-by-three lead layout and a rhythm strip.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: a clinical instrument — ECG paper at the centre, readings docked beside it. */
+:root {
+  --paper: #f2f4f5;
+  --card: #ffffff;
+  --ink: #11181d;
+  --ink-soft: #5a6670;
+  --rule: #d8dee2;
+  --trace: #16202a;        /* the waveform itself */
+  --grid-fine: #ecd9d9;    /* ECG paper, 1 mm */
+  --grid-bold: #ddbcbc;    /* ECG paper, 5 mm */
+  --accent: #b4303c;       /* chart red, used for markers and the live value */
+  --cool: #2a6f97;         /* secondary: raw trace, measured quantities */
+  --ok: #2d6a4a;
+  --warn: #9a6212;
+  --chip: #e9edef;
+  --font-display: "IBM Plex Sans Condensed", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0e1317; --card: #151c22; --ink: #e7edf1; --ink-soft: #97a4ae;
+    --rule: #28323a; --trace: #e9f0f5; --grid-fine: #35262a; --grid-bold: #4a3238;
+    --accent: #e4737c; --cool: #74b3d8; --ok: #6cc096; --warn: #d9a63f; --chip: #1e262d;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0e1317; --card: #151c22; --ink: #e7edf1; --ink-soft: #97a4ae;
+  --rule: #28323a; --trace: #e9f0f5; --grid-fine: #35262a; --grid-bold: #4a3238;
+  --accent: #e4737c; --cool: #74b3d8; --ok: #6cc096; --warn: #d9a63f; --chip: #1e262d;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font-family: var(--font-body); font-size: 15px; line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 1120px; margin: 0 auto; padding: 28px 18px 60px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; letter-spacing: -0.01em; }
+h1 { font-size: clamp(28px, 4.4vw, 42px); line-height: 1.08; }
+h2 { font-size: clamp(20px, 2.6vw, 25px); margin-bottom: 6px; }
+h3 { font-size: 16px; }
+p { margin: 0 0 12px; max-width: 68ch; }
+a { color: var(--cool); }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+header { border-bottom: 2px solid var(--ink); padding-bottom: 18px; margin-bottom: 22px; }
+.eyebrow { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--ink-soft); margin-bottom: 8px; }
+.byline { color: var(--ink-soft); font-size: 14px; margin-top: 8px; }
+.tiles { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.tile { background: var(--card); border: 1px solid var(--rule); border-radius: 3px;
+  padding: 9px 14px; min-width: 128px; flex: 1 1 128px; }
+.tile .v { font-family: var(--font-mono); font-size: 21px; font-weight: 600; line-height: 1.15; }
+.tile .k { font-size: 11.5px; color: var(--ink-soft); margin-top: 2px; }
+
+section { margin-top: 34px; }
+.lede { color: var(--ink-soft); }
+
+/* ---- viewer ---- */
+.viewer { display: grid; grid-template-columns: 218px minmax(0, 1fr); gap: 16px; margin-top: 14px; }
+@media (max-width: 860px) { .viewer { grid-template-columns: 1fr; } }
+.picker { display: flex; flex-direction: column; gap: 4px; max-height: 560px; overflow-y: auto;
+  padding-right: 4px; }
+@media (max-width: 860px) { .picker { flex-direction: row; overflow-x: auto; max-height: none; } }
+.rec { text-align: left; background: var(--card); border: 1px solid var(--rule); border-radius: 3px;
+  padding: 8px 10px; cursor: pointer; font: inherit; color: inherit; line-height: 1.3;
+  white-space: nowrap; }
+.rec .t { font-weight: 600; font-size: 13.5px; }
+.rec .s { font-size: 11.5px; color: var(--ink-soft); font-family: var(--font-mono); }
+.rec[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 3px 0 0 var(--accent); }
+.rec:focus-visible, .btn:focus-visible, .seg button:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--cool); outline-offset: 2px; }
+
+.stage { background: var(--card); border: 1px solid var(--rule); border-radius: 3px; padding: 12px; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 3px; overflow: hidden; }
+.seg button { font: inherit; font-size: 13px; padding: 5px 11px; background: var(--card);
+  color: var(--ink-soft); border: 0; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--rule); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); font-weight: 600; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-soft); }
+.scale { margin-left: auto; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-soft); }
+canvas { width: 100%; display: block; }
+.cap { font-size: 12px; color: var(--ink-soft); margin-top: 8px; }
+
+.readout { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;
+  margin-top: 14px; }
+.panel { background: var(--card); border: 1px solid var(--rule); border-radius: 3px; padding: 11px 13px; }
+.panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em;
+  color: var(--ink-soft); font-family: var(--font-mono); font-weight: 500; margin-bottom: 7px; }
+.kv { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; padding: 2px 0; }
+.kv b { font-family: var(--font-mono); font-weight: 600; }
+.gauge { height: 26px; border: 1px solid var(--rule); border-radius: 2px; position: relative;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--ok) 16%, transparent),
+    color-mix(in srgb, var(--accent) 20%, transparent)); overflow: hidden; }
+.gauge .fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); opacity: 0.85; }
+.gauge .thr { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
+.gauge .lbl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--ink);
+  mix-blend-mode: normal; }
+.verdict { font-family: var(--font-display); font-size: 18px; margin-top: 8px; }
+.pill { display: inline-block; font-size: 11.5px; font-family: var(--font-mono); padding: 1px 7px;
+  border-radius: 2px; border: 1px solid currentColor; }
+.pill.ok { color: var(--ok); } .pill.bad { color: var(--accent); }
+.btn { font: inherit; font-size: 13px; padding: 6px 12px; border: 1px solid var(--ink);
+  background: var(--ink); color: var(--paper); border-radius: 3px; cursor: pointer; }
+.btn.ghost { background: transparent; color: var(--ink); }
+.stmt { font-size: 13px; padding: 3px 0; border-top: 1px dotted var(--rule); }
+.stmt code { font-family: var(--font-mono); font-size: 12px; color: var(--cool); }
+
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--rule); }
+th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-soft);
+  font-family: var(--font-mono); font-weight: 500; }
+td.n, th.n { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+tr.best td { font-weight: 600; }
+.scroll { overflow-x: auto; }
+
+.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px;
+  margin-top: 12px; }
+.step { background: var(--card); border: 1px solid var(--rule); border-left: 3px solid var(--cool);
+  border-radius: 3px; padding: 12px 14px; }
+.step .n { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-soft); }
+.step h3 { margin: 2px 0 6px; }
+.step p { font-size: 13.5px; margin: 0; color: var(--ink-soft); }
+details { background: var(--card); border: 1px solid var(--rule); border-radius: 3px;
+  padding: 10px 14px; margin-top: 10px; }
+summary { cursor: pointer; font-weight: 600; }
+footer { margin-top: 44px; padding-top: 16px; border-top: 1px solid var(--rule);
+  font-size: 13px; color: var(--ink-soft); }
+.loading { padding: 40px; text-align: center; color: var(--ink-soft); font-family: var(--font-mono); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="eyebrow">PTB-XL · 12-lead electrocardiography</div>
+  <h1>Reading the 12-lead ECG</h1>
+  <p class="lede" style="margin-top:10px">Eleven real clinical recordings, the signal processing that
+  cleans them, and a neural network's attempt to tell a normal heart from an abnormal one. Every
+  number on this page comes from the held-out test fold the model never saw during training.</p>
+  <div class="byline">Nithilan Vinoth Kumar · built with Python, SciPy and PyTorch</div>
+  <div class="tiles" id="tiles"></div>
+</header>
+
+<section>
+  <h2>Open a recording</h2>
+  <p class="lede">Each is ten seconds, twelve leads, sampled at 100 Hz, laid out the way a hospital
+  ECG prints: four columns of two and a half seconds, with lead II running underneath as a rhythm
+  strip.</p>
+
+  <div class="viewer">
+    <div class="picker" id="picker" role="group" aria-label="Choose a recording"></div>
+    <div>
+      <div class="stage">
+        <div class="bar">
+          <div class="seg" role="group" aria-label="Which trace to draw">
+            <button type="button" data-mode="filtered" aria-pressed="true">Filtered</button>
+            <button type="button" data-mode="raw" aria-pressed="false">Raw</button>
+            <button type="button" data-mode="both" aria-pressed="false">Both</button>
+          </div>
+          <label class="check"><input type="checkbox" id="peaks" checked> Mark detected beats</label>
+          <label class="check"><input type="checkbox" id="quiz"> Quiz me (hide the diagnosis)</label>
+          <span class="scale">25 mm/s · 10 mm/mV</span>
+        </div>
+        <canvas id="ecg" role="img" aria-label="Twelve-lead electrocardiogram"></canvas>
+        <div class="cap" id="cap"></div>
+      </div>
+
+      <div class="readout">
+        <div class="panel">
+          <h3>Measured from the beats</h3>
+          <div id="measures"></div>
+        </div>
+        <div class="panel">
+          <h3>What the network says</h3>
+          <div class="gauge" id="gauge">
+            <div class="fill"></div><div class="thr"></div><div class="lbl"></div>
+          </div>
+          <div class="verdict" id="verdict"></div>
+          <div class="cap" id="gaugecap"></div>
+        </div>
+        <div class="panel">
+          <h3>What the cardiologist said</h3>
+          <div id="truth"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>How a waveform becomes a verdict</h2>
+  <div class="steps">
+    <div class="step">
+      <div class="n">01</div><h3>Clean the signal</h3>
+      <p>A zero-phase 0.5–40 Hz Butterworth filter removes the slow drift of breathing and electrode
+      motion, and the fast flicker of muscle. Zero-phase matters: a one-directional filter shifts the
+      ST segment, which is the part that carries a heart attack. Switch to <b>Both</b> above to watch
+      the grey raw trace wander while the filtered one stays on the baseline.</p>
+    </div>
+    <div class="step">
+      <div class="n">02</div><h3>Find every beat</h3>
+      <p>A Pan–Tompkins detector, written from scratch: band-pass 5–15 Hz where the QRS energy sits,
+      differentiate, square, integrate over 150 ms, then threshold. Where a gap runs longer than
+      1.66× the running median it re-scans at half threshold, so one faint beat cannot halve the
+      reported rate.</p>
+    </div>
+    <div class="step">
+      <div class="n">03</div><h3>Measure the rhythm</h3>
+      <p>Twelve features come out of the beat timing: rate, its spread, SDNN, RMSSD and the rest.
+      These describe the <i>rhythm</i> well, and a random forest trained on them alone reaches 0.710
+      ROC-AUC.</p>
+    </div>
+    <div class="step">
+      <div class="n">04</div><h3>Read the shape</h3>
+      <p>Most abnormality is not in the timing at all — it is ST deviation, Q waves, widened QRS,
+      outsized voltages. A 1D convolutional network reads all twelve channels of the waveform
+      directly and reaches 0.920, which is the whole argument for using one.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Does the beat detector actually work?</h2>
+  <p>A detector nobody checks is a liability, and PTB-XL has no marked R peaks to check against. So
+  the test uses something the detector never saw: the rhythm statements cardiologists wrote on each
+  record. If the measured rate is real, bradycardia should land below 60 beats per minute and
+  tachycardia above 100, without anyone being told which is which.</p>
+  <div class="scroll"><table id="valtable"></table></div>
+  <p class="cap" id="valnote"></p>
+</section>
+
+<section>
+  <h2>Three models, one honest split</h2>
+  <p>Scored on fold 10 of PTB-XL's own patient-stratified split. Every recording from one patient
+  stays in one fold, so no model can score well by recognising a person it met in training rather
+  than recognising disease.</p>
+  <div class="scroll"><table id="metrics"></table></div>
+  <details>
+    <summary>Why a random split would have inflated these numbers</summary>
+    <p style="margin-top:10px">18,617 patients produced 21,388 recordings, so many people appear two
+    or three times. Shuffle the rows at random and the same heart lands on both sides of the split.
+    The model can then identify the individual — their particular QRS shape, their electrode
+    placement — and the test score reports that as if it were diagnosis. Nothing in the metrics
+    reveals the problem, which is exactly why clinical ECG benchmarks are published on fixed
+    patient-level folds.</p>
+  </details>
+</section>
+
+<section>
+  <h2>What this is not</h2>
+  <p>It is a student project on one public dataset, not a medical device, and nothing here should be
+  used to make a decision about a person. The labels are what a cardiologist wrote about a trace
+  between 1989 and 1996 on one manufacturer's machines, not what later happened to the patient.
+  The 0.5 Hz high-pass is above the 0.05 Hz diagnostic standard, so it flattens some genuine ST
+  deviation. Five diagnostic classes are collapsed into one bit. And the numbers come from a single
+  fold with a single seed.</p>
+</section>
+
+<footer>
+  <div>Data: Wagner et al., <i>PTB-XL, a large publicly available electrocardiography dataset</i>,
+  Scientific Data 7:154 (2020), distributed by PhysioNet under CC-BY 4.0. Detector after
+  Pan &amp; Tompkins, IEEE TBME 32(3) 1985. Recordings shown are anonymised and unchanged.</div>
+  <div style="margin-top:8px" id="repo"></div>
+</footer>
+
+</div>
+
+<script>
+const CFG = { peakColor: "--accent" };
+let D = null, cur = 0, mode = "filtered", showPeaks = true, quiz = false, revealed = new Set();
+
+const $ = (s) => document.querySelector(s);
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const LAYOUT = [["I", "aVR", "V1", "V4"], ["II", "aVL", "V2", "V5"], ["III", "aVF", "V3", "V6"]];
+
+fetch("demo_data.json").then((r) => r.json()).then((d) => { D = d; boot(); })
+  .catch(() => { $("#cap").innerHTML = '<span class="loading">Could not load demo_data.json.</span>'; });
+
+function boot() {
+  const ds = D.dataset, m = D.metrics.cnn_waveform;
+  $("#tiles").innerHTML = [
+    [ds.records.toLocaleString(), "recordings, 10 s each"],
+    [ds.patients.toLocaleString(), "patients"],
+    [m.roc_auc.toFixed(3), "test ROC-AUC, 1D CNN"],
+    [ds.test_n.toLocaleString(), "held-out test recordings"],
+  ].map(([v, k]) => `<div class="tile"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("");
+
+  $("#picker").innerHTML = D.records.map((r, i) =>
+    `<button class="rec" type="button" data-i="${i}" aria-pressed="${i === 0}">
+       <div class="t">${r.title}</div>
+       <div class="s">#${r.id} · ${r.age ?? "?"} ${r.sex === "female" ? "F" : "M"} · ${r.hr ? r.hr.toFixed(0) + " bpm" : "rate n/a"}</div>
+     </button>`).join("");
+  $("#picker").addEventListener("click", (e) => {
+    const b = e.target.closest(".rec"); if (b) select(+b.dataset.i);
+  });
+  document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {
+    mode = b.dataset.mode;
+    document.querySelectorAll(".seg button").forEach((o) =>
+      o.setAttribute("aria-pressed", String(o === b)));
+    draw();
+  }));
+  $("#peaks").addEventListener("change", (e) => { showPeaks = e.target.checked; draw(); });
+  $("#quiz").addEventListener("change", (e) => { quiz = e.target.checked; revealed.clear(); render(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") { select(Math.min(cur + 1, D.records.length - 1)); }
+    if (e.key === "ArrowUp" || e.key === "ArrowLeft") { select(Math.max(cur - 1, 0)); }
+  });
+  window.addEventListener("resize", draw);
+
+  buildValidation();
+  buildMetrics();
+  select(0);
+}
+
+function select(i) {
+  cur = i;
+  document.querySelectorAll(".rec").forEach((b) =>
+    b.setAttribute("aria-pressed", String(+b.dataset.i === i)));
+  render();
+}
+
+function render() { draw(); readout(); }
+
+/* ---------- the ECG itself ---------- */
+function draw() {
+  if (!D) return;
+  const rec = D.records[cur], cv = $("#ecg");
+  const W = cv.clientWidth || 880;
+  const MM_W = 4 * 62.5;                       // 4 columns of 2.5 s at 25 mm/s
+  const px = W / MM_W;                          // pixels per millimetre
+  const cellH = 30, stripH = 32;                // millimetres
+  const MM_H = 3 * cellH + stripH + 6;
+  const H = MM_H * px;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+
+  // ECG paper
+  g.lineWidth = 1;
+  for (let mm = 0; mm <= MM_W; mm++) {
+    const x = Math.round(mm * px) + 0.5;
+    g.strokeStyle = mm % 5 ? css("--grid-fine") : css("--grid-bold");
+    if (mm % 5 === 0 || px > 2.2) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+  }
+  for (let mm = 0; mm <= MM_H; mm++) {
+    const y = Math.round(mm * px) + 0.5;
+    g.strokeStyle = mm % 5 ? css("--grid-fine") : css("--grid-bold");
+    if (mm % 5 === 0 || px > 2.2) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  }
+
+  const q = D.quant_mv, fs = D.fs;
+  const series = (key, leadIdx) => rec[key][leadIdx];
+  const drawLead = (leadIdx, x0mm, y0mm, s0, s1, widthMm) => {
+    const mmPerSample = widthMm / (s1 - s0);
+    const paint = (key, colour, width) => {
+      g.beginPath();
+      const arr = series(key, leadIdx);
+      for (let s = s0; s < s1; s++) {
+        const x = (x0mm + (s - s0) * mmPerSample) * px;
+        const y = (y0mm - arr[s] * q * 10) * px;     // 10 mm per mV
+        s === s0 ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.strokeStyle = colour; g.lineWidth = width; g.lineJoin = "round"; g.stroke();
+    };
+    if (mode === "raw" || mode === "both") paint("raw", css("--cool"), mode === "both" ? 0.9 : 1.3);
+    if (mode === "filtered" || mode === "both") paint("filtered", css("--trace"), 1.3);
+    g.fillStyle = css("--ink"); g.font = `600 ${Math.max(9, 3.1 * px)}px ${css("--font-mono")}`;
+    g.fillText(D.leads[leadIdx], (x0mm + 1.5) * px, (y0mm - cellH / 2 + 4) * px);
+  };
+
+  LAYOUT.forEach((row, r) => row.forEach((name, c) => {
+    const leadIdx = D.leads.indexOf(name);
+    const s0 = c * 250, s1 = s0 + 250;
+    drawLead(leadIdx, c * 62.5, (r + 1) * cellH - cellH / 2 + 2, s0, s1, 62.5);
+  }));
+
+  // rhythm strip: lead II, the full ten seconds
+  const rhythmY = 3 * cellH + stripH / 2 + 4;
+  const leadII = D.leads.indexOf(rec.detect_lead) >= 0 ? D.leads.indexOf(rec.detect_lead) : 1;
+  drawLead(leadII, 0, rhythmY, 0, 1000, MM_W);
+
+  if (showPeaks && rec.peaks.length) {
+    g.strokeStyle = css("--accent"); g.fillStyle = css("--accent"); g.lineWidth = 1;
+    const arr = series(mode === "raw" ? "raw" : "filtered", leadII);
+    rec.peaks.forEach((p) => {
+      const x = (p / 1000) * MM_W * px;
+      const i = Math.max(0, Math.min(999, Math.round(p)));
+      const y = (rhythmY - arr[i] * q * 10) * px;
+      g.beginPath(); g.arc(x, y - 5, 2.6, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.moveTo(x, y - 2); g.lineTo(x, y - 9); g.stroke();
+    });
+  }
+  $("#cap").textContent = `Record ${rec.id} · ${rec.age ?? "age unknown"} ${rec.sex} · `
+    + `rhythm strip is lead ${rec.detect_lead}, the lead the detector used`
+    + (showPeaks && rec.peaks.length ? ` · ${rec.peaks.length} beats marked` : "");
+}
+
+/* ---------- panels ---------- */
+function readout() {
+  const rec = D.records[cur];
+  const row = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  $("#measures").innerHTML =
+    row("Heart rate", rec.hr ? `${rec.hr.toFixed(1)} bpm` : "not measurable") +
+    row("RMSSD", rec.rmssd ? `${rec.rmssd.toFixed(0)} ms` : "—") +
+    row("SDNN", rec.sdnn ? `${rec.sdnn.toFixed(0)} ms` : "—") +
+    row("Beats detected", rec.peaks.length) +
+    row("Power below 0.5 Hz", `${(rec.baseline_power * 100).toFixed(0)}%`) +
+    `<div class="cap" style="margin-top:6px">The last figure is how much of the raw lead's power was
+     baseline wander, before filtering.</div>`;
+
+  const p = rec.cnn_probability, thr = D.threshold, says = p >= thr ? "abnormal" : "normal";
+  const gg = $("#gauge");
+  gg.querySelector(".fill").style.width = (p * 100).toFixed(1) + "%";
+  gg.querySelector(".thr").style.left = (thr * 100).toFixed(1) + "%";
+  gg.querySelector(".lbl").textContent = p.toFixed(3);
+  $("#verdict").innerHTML = `Calls it <b>${says}</b>`;
+  $("#gaugecap").textContent = `Probability the recording is abnormal. The marker is the `
+    + `${thr.toFixed(2)} threshold, chosen on the validation fold, never on the test fold.`;
+
+  const hidden = quiz && !revealed.has(rec.id);
+  const t = $("#truth");
+  if (hidden) {
+    t.innerHTML = `<p style="font-size:13.5px;color:var(--ink-soft);margin-bottom:10px">Decide for
+      yourself first, then check.</p><button class="btn" type="button" id="revealbtn">Reveal the diagnosis</button>`;
+    $("#revealbtn").addEventListener("click", () => { revealed.add(rec.id); readout(); });
+    return;
+  }
+  const correct = (p >= thr) === (rec.label === 1);
+  t.innerHTML =
+    `<div class="verdict" style="margin-top:0">It is <b>${rec.label_name}</b>
+       <span class="pill ${correct ? "ok" : "bad"}">${correct ? "network agrees" : "network is wrong"}</span>
+     </div>
+     <div class="cap" style="margin:6px 0 4px">Diagnostic superclass:
+       ${rec.superclass.join(", ") || "none"} · ${rec.category_n} recordings of this kind in the test fold</div>`
+    + rec.statements.map((s) =>
+        `<div class="stmt"><code>${s.code}</code> ${s.text || ""}${s.rhythm ? " <i>(rhythm)</i>" : ""}</div>`).join("")
+    + (rec.report ? `<div class="cap" style="margin-top:6px">Report: “${rec.report}”</div>` : "");
+}
+
+function buildValidation() {
+  const names = { SBRAD: "sinus bradycardia", SR: "sinus rhythm", SARRH: "sinus arrhythmia",
+                  STACH: "sinus tachycardia", AFIB: "atrial fibrillation", AFLT: "atrial flutter" };
+  const v = D.validation;
+  const rows = Object.keys(names).filter((k) => v[k]).map((k) => {
+    const d = v[k];
+    return `<tr><td>${names[k]} <code style="color:var(--ink-soft)">${k}</code></td>
+      <td class="n">${d.n.toLocaleString()}</td>
+      <td class="n">${d.median_hr.toFixed(0)}</td>
+      <td class="n">${d.iqr[0].toFixed(0)}–${d.iqr[1].toFixed(0)}</td></tr>`;
+  }).join("");
+  $("#valtable").innerHTML = `<thead><tr><th>Cardiologist's rhythm statement</th>
+    <th class="n">recordings</th><th class="n">median rate (bpm)</th><th class="n">middle half</th>
+    </tr></thead><tbody>${rows}</tbody>`;
+  const r = v.rmssd_ms_median;
+  $("#valnote").textContent = v.SBRAD && v.STACH
+    ? `Bradycardia measures ${v.SBRAD.median_hr.toFixed(0)} bpm and tachycardia `
+      + `${v.STACH.median_hr.toFixed(0)} bpm, so both clinical cut-offs fall on the correct side.`
+      + (r ? ` Beat-to-beat variability separates the same way: RMSSD is ${r.AFIB.toFixed(0)} ms in `
+        + `atrial fibrillation against ${r.SR.toFixed(0)} ms in sinus rhythm, a `
+        + `${(r.AFIB / r.SR).toFixed(1)}-fold difference found from timing alone.` : "")
+    : "";
+}
+
+function buildMetrics() {
+  const names = { logistic_regression_features: ["Logistic regression", "12 rhythm features"],
+                  random_forest_features: ["Random forest", "12 rhythm features"],
+                  cnn_waveform: ["1D CNN", "raw 12-lead waveform"] };
+  const rows = Object.entries(D.metrics).map(([k, m]) =>
+    `<tr${k === "cnn_waveform" ? ' class="best"' : ""}><td>${names[k][0]}</td><td>${names[k][1]}</td>
+      <td class="n">${m.roc_auc.toFixed(3)}</td><td class="n">${m.pr_auc.toFixed(3)}</td>
+      <td class="n">${m.f1.toFixed(3)}</td><td class="n">${m.sensitivity.toFixed(3)}</td>
+      <td class="n">${m.specificity.toFixed(3)}</td></tr>`).join("");
+  $("#metrics").innerHTML = `<thead><tr><th>model</th><th>input</th><th class="n">ROC-AUC</th>
+    <th class="n">PR-AUC</th><th class="n">F1</th><th class="n">sensitivity</th>
+    <th class="n">specificity</th></tr></thead><tbody>${rows}</tbody>`;
+}
+</script>
+</body>
+</html>
