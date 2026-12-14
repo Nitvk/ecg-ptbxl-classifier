@@ -1,0 +1,7 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+install.log
+results/ecgnet.pt
+run.log
